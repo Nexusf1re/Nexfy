@@ -382,15 +382,38 @@ pub struct PlaylistEntries {
 /// Rows asked for per request; the service pages long playlists.
 const PLAYLIST_PAGE: usize = 500;
 
+/// A playlist changed on another device while its pages were read: the
+/// pages after the change are shifted, rows doubled or missing. Read again.
+const PLAYLIST_TRIES: usize = 3;
+
 pub async fn playlist_entries(session: &Session, id: &str) -> Result<PlaylistEntries> {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match playlist_pages(session, id).await? {
+            Some(playlist) => return Ok(playlist),
+            None if tries < PLAYLIST_TRIES => log::info!("playlist {id} changed while read; again"),
+            None => return Err(anyhow!("a playlist mudou durante a leitura")),
+        }
+    }
+}
+
+/// None when the playlist changed between two of its pages.
+async fn playlist_pages(session: &Session, id: &str) -> Result<Option<PlaylistEntries>> {
     use protobuf::Message;
     let spotify_id = librespot_core::SpotifyId::from_base62(id).map_err(|e| anyhow!("{e}"))?;
     let mut header: Option<PlaylistEntries> = None;
+    let mut revision: Option<Vec<u8>> = None;
     let mut entries = Vec::new();
     loop {
         let bytes = session.spclient().get_playlist_range(&spotify_id, entries.len(), PLAYLIST_PAGE).await?;
         let list = librespot_protocol::playlist4_external::SelectedListContent::parse_from_bytes(&bytes)?;
         let total = list.length().max(0) as usize;
+        match &revision {
+            None => revision = Some(list.revision().to_vec()),
+            Some(first) if first.as_slice() != list.revision() => return Ok(None),
+            Some(_) => {}
+        }
         if header.is_none() {
             let attributes = list.attributes.get_or_default();
             header = Some(PlaylistEntries {
@@ -417,7 +440,7 @@ pub async fn playlist_entries(session: &Session, id: &str) -> Result<PlaylistEnt
     }
     let mut playlist = header.ok_or_else(|| anyhow!("playlist vazia"))?;
     playlist.entries = entries;
-    Ok(playlist)
+    Ok(Some(playlist))
 }
 
 /// A list's cover: its picture sizes (custom or mosaic), else the picture id.
