@@ -851,7 +851,13 @@ impl NexfyCore {
         if rest.is_empty() {
             return Ok(());
         }
-        web.set_saved(&rest, on).await.map_err(web_error)
+        web.set_saved(&rest, on).await.map_err(web_error)?;
+        // The Web API's own copies are marked; the session's are behind too.
+        if rest.iter().any(|uri| uri.starts_with("spotify:playlist:")) {
+            playlist_edit::forget_rootlist(web);
+        }
+        collection::forget_sets();
+        Ok(())
     }
 
     /// Whether each URI is in the library, in order: songs, albums and
@@ -890,7 +896,9 @@ impl NexfyCore {
             }
             Err(error) => {
                 log::info!("create playlist via Web API: {error}");
-                self.inner.web.create_playlist(&name, &description).await.map_err(web_error)
+                let playlist = self.inner.web.create_playlist(&name, &description).await.map_err(web_error)?;
+                playlist_edit::forget_rootlist(&self.inner.web);
+                Ok(playlist)
             }
         }
     }
@@ -907,7 +915,9 @@ impl NexfyCore {
             }
             Err(error) => {
                 log::info!("add to playlist {id} via Web API: {error}");
-                self.inner.web.add_to_playlist(&id, &uris, position).await.map_err(web_error)
+                self.inner.web.add_to_playlist(&id, &uris, position).await.map_err(web_error)?;
+                playlist_edit::forget_playlist(&self.inner.web, &id);
+                Ok(())
             }
         }
     }
@@ -924,7 +934,9 @@ impl NexfyCore {
             }
             Err(error) => {
                 log::info!("remove from playlist {id} via Web API: {error}");
-                self.inner.web.remove_from_playlist(&id, &uris).await.map_err(web_error)
+                self.inner.web.remove_from_playlist(&id, &uris).await.map_err(web_error)?;
+                playlist_edit::forget_playlist(&self.inner.web, &id);
+                Ok(())
             }
         }
     }
@@ -941,7 +953,9 @@ impl NexfyCore {
             }
             Err(error) => {
                 log::info!("edit playlist {id} via Web API: {error}");
-                self.inner.web.edit_playlist(&id, &name, &description).await.map_err(web_error)
+                self.inner.web.edit_playlist(&id, &name, &description).await.map_err(web_error)?;
+                playlist_edit::forget_playlist(&self.inner.web, &id);
+                Ok(())
             }
         }
     }

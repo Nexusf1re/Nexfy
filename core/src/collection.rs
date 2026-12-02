@@ -62,6 +62,13 @@ struct Synced {
 /// Sets read this run, by disk key, with when they were last synced.
 static SETS: LazyLock<Mutex<HashMap<String, (Instant, Synced)>>> = LazyLock::new(Default::default);
 
+/// Drops the sets read this run, after a change written around the session
+/// (through the Web API): the next read syncs from the saved copy, which
+/// brings the change, instead of answering from memory without it.
+pub fn forget_sets() {
+    SETS.lock().unwrap().clear();
+}
+
 /// The set a URI is saved in, None for what the session does not handle
 /// here (playlists, artists, episodes).
 fn set_of(uri: &str) -> Option<&'static str> {
