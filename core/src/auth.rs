@@ -11,6 +11,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use rand::RngCore;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -54,6 +56,8 @@ const SHARED_REDIRECT_PATH: &str = "/ncspot_login";
 const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
 const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a connection to the redirect listener may take to send its request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>\
 <body style='font-family:sans-serif;background:#111;color:#eee;display:grid;place-items:center;height:90vh'>\
@@ -145,14 +149,26 @@ pub fn listen(grant: &Grant) -> Result<TcpListener> {
 }
 
 /// Wait for Spotify's redirect and return the authorization code.
-pub async fn wait_for_code(listener: TcpListener, flow: &Flow) -> Result<String> {
+///
+/// Each connection is read on its own, with a time limit. Read one after
+/// another, a connection that sends nothing (a browser opens spare ones
+/// ahead of use) held the redirect queued behind it until the sign-in
+/// timed out, with the browser's page loading all the while.
+pub async fn wait_for_code(listener: &TcpListener, flow: &Flow) -> Result<String> {
     tokio::time::timeout(LOGIN_TIMEOUT, async {
+        let mut requests = FuturesUnordered::new();
         loop {
-            let (stream, _) = listener.accept().await?;
-            match answer_redirect(stream, &flow.state, flow.path).await {
-                Ok(code) => return Ok(code),
-                // A favicon request or a stale tab is not the redirect.
-                Err(error) => log::debug!("ignored request on redirect listener: {error}"),
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let (stream, _) = accepted?;
+                    requests.push(tokio::time::timeout(REQUEST_TIMEOUT, answer_redirect(stream, &flow.state, flow.path)));
+                }
+                Some(answered) = requests.next(), if !requests.is_empty() => match answered {
+                    Ok(Ok(code)) => return Ok(code),
+                    // A favicon request or a stale tab is not the redirect.
+                    Ok(Err(error)) => log::debug!("ignored request on redirect listener: {error}"),
+                    Err(_) => log::debug!("redirect listener: a connection sent no request"),
+                },
             }
         }
     })
@@ -234,4 +250,31 @@ async fn token_request(form: &[(&str, &str)]) -> Result<TokenResponse> {
         bail!("pedido de token falhou ({status}): {detail}");
     }
     Ok(response.json().await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpStream;
+
+    #[tokio::test]
+    async fn an_idle_connection_does_not_hold_the_redirect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let flow = Flow { url: String::new(), verifier: String::new(), state: "S".into(), path: "/login" };
+        // Opened first and never written to, like a browser's spare connection.
+        let _idle = TcpStream::connect(address).await.unwrap();
+        tokio::spawn(async move {
+            let mut redirect = TcpStream::connect(address).await.unwrap();
+            redirect.write_all(b"GET /login?code=abc&state=S HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+            let mut answer = Vec::new();
+            let _ = redirect.read_to_end(&mut answer).await;
+        });
+        let code = tokio::time::timeout(Duration::from_secs(3), wait_for_code(&listener, &flow))
+            .await
+            .expect("the redirect waited behind the idle connection")
+            .unwrap();
+        assert_eq!(code, "abc");
+    }
 }

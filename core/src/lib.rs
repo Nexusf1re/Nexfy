@@ -1813,7 +1813,7 @@ impl Inner {
             .take()
             .filter(|p| expected(&p.target))
             .ok_or_else(|| CoreError::Login("nenhum login em andamento".into()))?;
-        let code = auth::wait_for_code(pending.listener, &pending.flow)
+        let code = auth::wait_for_code(&pending.listener, &pending.flow)
             .await
             .map_err(|e| CoreError::Login(format!("{e:#}")))?;
         auth::exchange_code(&pending.grant, &pending.flow, &code)
