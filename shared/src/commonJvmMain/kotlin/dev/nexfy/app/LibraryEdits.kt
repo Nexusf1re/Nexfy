@@ -5,6 +5,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import uniffi.nexfy_core.Playlist
 
 /** A short message over the dock; removals carry a way back. */
@@ -31,12 +33,47 @@ class LibraryEdits(private val app: NexfyServices, private val scope: CoroutineS
     /** Whether a URI (song, album, playlist) is saved, once known. */
     val saved = mutableStateMapOf<String, Boolean>()
 
-    /** Looks up the URIs not known yet. */
+    // The rest is touched on the main thread only, as [saved] is.
+
+    /** What Spotify last said or took for each URI; [saved] runs ahead of it while a change is on its way. */
+    private val confirmed = HashMap<String, Boolean>()
+
+    /** Changes of each URI still on their way to Spotify. */
+    private val unsettled = HashMap<String, Int>()
+
+    /** When each URI was last asked ([elapsedRealtimeMs]). */
+    private val askedAt = HashMap<String, Long>()
+
+    /** Moves with each change made here; [touched] keeps it per URI. */
+    private var changes = 0L
+    private val touched = HashMap<String, Long>()
+
+    /** Changes reach Spotify one at a time, in the order they were made. */
+    private val order = Mutex()
+
+    /**
+     * Looks up the URIs not known yet, and those last asked long ago, so a
+     * like made on another device shows here too. A URI with a change on
+     * its way keeps what the change shows.
+     */
     suspend fun load(uris: List<String>) {
-        val unknown = uris.filter { it !in saved }.distinct()
-        if (unknown.isEmpty()) return
+        val now = elapsedRealtimeMs()
+        val ask = uris.distinct().filter { uri ->
+            uri !in unsettled && (uri !in saved || askedAt[uri]?.let { now - it >= RECHECK_MS } != false)
+        }
+        if (ask.isEmpty()) return
+        val asked = changes
         try {
-            core.saved(unknown).forEachIndexed { i, on -> saved[unknown[i]] = on }
+            val answers = core.saved(ask)
+            val at = elapsedRealtimeMs()
+            answers.forEachIndexed { i, on ->
+                val uri = ask[i]
+                // Changed here while Spotify answered: the answer is older than the change.
+                if ((touched[uri] ?: -1L) > asked || uri in unsettled) return@forEachIndexed
+                confirmed[uri] = on
+                saved[uri] = on
+                askedAt[uri] = at
+            }
         } catch (_: Exception) {
             // Unknown stays unknown: the toggle then reads as not saved.
         }
@@ -44,11 +81,26 @@ class LibraryEdits(private val app: NexfyServices, private val scope: CoroutineS
 
     /** Saves or removes; a removal can be undone from its notice. */
     fun setSaved(uri: String, on: Boolean, done: String) {
-        val before = saved[uri]
         saved[uri] = on
+        touched[uri] = ++changes
+        unsettled[uri] = (unsettled[uri] ?: 0) + 1
         change(
             done,
-            undo = { if (before == null) saved.remove(uri) else saved[uri] = before },
+            settle = { took ->
+                if (took) {
+                    confirmed[uri] = on
+                    askedAt[uri] = elapsedRealtimeMs()
+                }
+                val left = (unsettled[uri] ?: 1) - 1
+                if (left > 0) {
+                    unsettled[uri] = left
+                } else {
+                    unsettled.remove(uri)
+                    // The last change refused: back to what Spotify has, not to
+                    // what an earlier change (maybe refused too) had shown.
+                    if (!took) confirmed[uri]?.let { saved[uri] = it } ?: saved.remove(uri)
+                }
+            },
             back = if (on) null else ({ setSaved(uri, true, "Restaurado") }),
         ) {
             core.setSaved(listOf(uri), on)
@@ -74,14 +126,15 @@ class LibraryEdits(private val app: NexfyServices, private val scope: CoroutineS
     /** Creates a private playlist, then [then] with it. */
     fun create(name: String, then: (Playlist) -> Unit = {}) {
         scope.launch {
-            try {
-                val playlist = core.createPlaylist(name, "")
-                _version.value++
-                say("Playlist criada: ${playlist.name}")
-                then(playlist)
+            val playlist = try {
+                order.withLock { core.createPlaylist(name, "") }
             } catch (e: Exception) {
                 say(e.message ?: "Não deu para criar a playlist")
+                return@launch
             }
+            _version.value++
+            say("Playlist criada: ${playlist.name}")
+            then(playlist)
         }
     }
 
@@ -89,16 +142,25 @@ class LibraryEdits(private val app: NexfyServices, private val scope: CoroutineS
         if (_notice.value?.id == id) _notice.value = null
     }
 
-    /** [undo] reverts the screen if Spotify refuses; [back] is the user's "Desfazer". */
-    private fun change(done: String, undo: () -> Unit = {}, back: (() -> Unit)? = null, action: suspend () -> Unit) {
+    /**
+     * [settle] hears whether Spotify took it, to put the screen right if
+     * not; [back] is the user's "Desfazer". One at a time: two quick taps on
+     * one heart raced to Spotify, and the one that lost there could be the
+     * one the screen kept.
+     */
+    private fun change(done: String, settle: (Boolean) -> Unit = {}, back: (() -> Unit)? = null, action: suspend () -> Unit) {
         scope.launch {
-            try {
-                action()
+            val took = try {
+                order.withLock { action() }
+                true
+            } catch (e: Exception) {
+                say(e.message ?: "Não deu para mudar")
+                false
+            }
+            settle(took)
+            if (took) {
                 _version.value++
                 say(done, back)
-            } catch (e: Exception) {
-                undo()
-                say(e.message ?: "Não deu para mudar")
             }
         }
     }
@@ -108,5 +170,10 @@ class LibraryEdits(private val app: NexfyServices, private val scope: CoroutineS
 
     private fun say(message: String, back: (() -> Unit)? = null) {
         _notice.value = Notice(System.nanoTime(), message, back)
+    }
+
+    private companion object {
+        /** As long as the core keeps a library read before asking Spotify again. */
+        const val RECHECK_MS = 10 * 60_000L
     }
 }
