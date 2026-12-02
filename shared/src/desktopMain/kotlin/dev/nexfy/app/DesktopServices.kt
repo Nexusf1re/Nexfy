@@ -41,6 +41,9 @@ private const val NETWORK_CHECK_MS = 3_000L
 private const val SLEEP_CHECK_MS = 10_000L
 private const val SLEPT_MS = 60_000L
 
+/** How often plays elsewhere are read while the app stays open: well under the 50 plays Spotify keeps. */
+private const val IMPORT_EVERY_MS = 60 * 60_000L
+
 /** Any public address works: only the route to it is asked for. */
 private const val ROUTE_PROBE = "1.1.1.1"
 
@@ -155,12 +158,16 @@ class DesktopServices(
                 seen = core.awaitRemoteChange(seen, 10_000u)
             }
         }
-        // Plays on the account's other devices join the log each time the app
-        // opens: Spotify keeps only the last 50. A moment first, for the
-        // sign-in to come back.
+        // Plays on the account's other devices join the log: Spotify keeps
+        // only the last 50. A moment first, for the sign-in to come back;
+        // then again while the window stays open, which on a computer can be
+        // days (the phone reads them each time a screen opens).
         scope.launch {
             delay(3_000)
-            playLog.importElsewhere()
+            while (true) {
+                playLog.importElsewhere()
+                delay(IMPORT_EVERY_MS)
+            }
         }
         // The songs either side of the current one, so a skip shows the new one at once.
         scope.launch {
