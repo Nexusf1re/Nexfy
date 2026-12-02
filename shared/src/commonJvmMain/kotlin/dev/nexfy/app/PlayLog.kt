@@ -98,12 +98,13 @@ class PlayLog(context: PlatformContext, private val scope: CoroutineScope, priva
                 trim()
                 publish()
             }
-            if (newest > after) runCatching { cursor.writeText(newest.toString()) }
+            if (newest > after) runCatching { replaceFile(cursor) { it.write(newest.toString().toByteArray()) } }
         }
     }
 
     private fun load() {
-        val lines = runCatching { file.readLines() }.getOrDefault(emptyList())
+        val text = runCatching { file.readText() }.getOrDefault("")
+        val lines = text.lines().filter(String::isNotBlank)
         for (line in lines) {
             val listen = runCatching { decode(line) }.getOrNull() ?: continue
             entries[listen.at] = listen
@@ -113,11 +114,19 @@ class PlayLog(context: PlatformContext, private val scope: CoroutineScope, priva
         // Rewritten once replaced lines pile up, so the file stays near its real size.
         if (lines.size > entries.size * 2 + 200) {
             runCatching {
-                val temp = File(file.parentFile, file.name + ".tmp")
-                temp.writeText(entries.values.joinToString("") { encode(it) + "\n" })
-                temp.renameTo(file)
+                replaceFile(file, sync = true) { out ->
+                    out.bufferedWriter().apply {
+                        entries.values.forEach { write(encode(it) + "\n") }
+                        flush()
+                    }
+                }
             }
+        } else if (text.isNotEmpty() && !text.endsWith('\n')) {
+            // Killed mid-append: the next listen would join the cut line and be lost with it.
+            runCatching { file.appendText("\n") }
         }
+        // What compacting with renameTo left behind on Windows, which would not move it over the log.
+        File(file.parentFile, file.name + ".tmp").delete()
     }
 
     private fun trim() {
