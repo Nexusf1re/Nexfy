@@ -465,7 +465,7 @@ fn write_cache(path: &Path, lyrics: &Option<Lyrics>) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(bytes) = serde_json::to_vec(&(now(), lyrics)) {
-        let _ = std::fs::write(path, bytes);
+        let _ = crate::write_whole(path, bytes);
     }
 }
 

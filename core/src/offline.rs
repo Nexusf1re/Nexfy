@@ -87,7 +87,7 @@ impl Offline {
 
     /// Kept for the next start; [Cache::set_size_limit] applies it now.
     pub fn set_limit(&self, bytes: u64) {
-        write_whole(&self.dir.join("audio_limit"), bytes.to_string().as_bytes());
+        let _ = crate::write_whole(self.dir.join("audio_limit"), bytes.to_string());
     }
 
     /// Downloads from now on pick this quality's files.
@@ -130,7 +130,7 @@ impl Offline {
         // memory has it.
         let mut now = self.kept.lock().unwrap();
         if let Ok(json) = serde_json::to_vec(&kept) {
-            write_whole(&self.dir.join(KEPT), &json);
+            let _ = crate::write_whole(self.dir.join(KEPT), json);
         }
         *now = kept;
     }
@@ -157,7 +157,7 @@ impl Offline {
         let mut files = self.files.lock().unwrap();
         files.insert(uri.to_owned(), file.to_base16());
         if let Ok(json) = serde_json::to_vec(&*files) {
-            write_whole(&self.dir.join(files_name(quality)), &json);
+            let _ = crate::write_whole(self.dir.join(files_name(quality)), json);
         }
     }
 
@@ -198,7 +198,7 @@ impl Offline {
         };
         if changed {
             if let Ok(json) = serde_json::to_vec(&*all) {
-                write_whole(&self.dir.join(UNAVAILABLE), &json);
+                let _ = crate::write_whole(self.dir.join(UNAVAILABLE), json);
             }
         }
     }
@@ -365,19 +365,6 @@ fn now_secs() -> u64 {
         .unwrap_or_default()
 }
 
-/// Write `bytes` beside `path` and move them there, so a write cut short (the
-/// app killed, the disk full) leaves the old file whole. Read back empty, the
-/// kept songs' list left them unpinned at the next start, and the size limit
-/// then pruned them.
-pub(crate) fn write_whole(path: &Path, bytes: &[u8]) {
-    let partial = path.with_extension("partial");
-    let written = std::fs::write(&partial, bytes).and_then(|_| std::fs::rename(&partial, path));
-    if let Err(e) = written {
-        log::warn!("{path:?} not written: {e}");
-        let _ = std::fs::remove_file(&partial);
-    }
-}
-
 fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     std::fs::read(path)
         .ok()
@@ -439,7 +426,8 @@ mod tests {
         offline.set_kept(vec!["spotify:track:c".into()]);
         let again = Offline::new(&dir, AudioQuality::Normal);
         assert_eq!(*again.kept.lock().unwrap(), HashSet::from(["spotify:track:c".to_owned()]));
-        assert!(!dir.join(KEPT).with_extension("partial").exists());
+        // Only the list itself: no temporary copy left beside it.
+        assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

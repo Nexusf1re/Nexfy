@@ -676,7 +676,7 @@ impl WebApi {
             WebApp::Personal => "personal.json",
         };
         if let Ok(json) = serde_json::to_vec(stored) {
-            let _ = std::fs::write(self.dir.join(name), json);
+            let _ = crate::write_whole(self.dir.join(name), json);
         }
     }
 
@@ -877,7 +877,7 @@ impl WebApi {
         match self.get_json(path, route).await {
             Ok(value) => {
                 if let Ok(bytes) = serde_json::to_vec(&(now_secs(), &value)) {
-                    let _ = std::fs::write(&file, bytes);
+                    let _ = crate::write_whole(&file, bytes);
                 }
                 Ok(serde_json::from_value(value)?)
             }
@@ -902,7 +902,7 @@ impl WebApi {
             match this.get_json(&path, route).await {
                 Ok(value) => {
                     if let Ok(bytes) = serde_json::to_vec(&(now_secs(), &value)) {
-                        let _ = std::fs::write(&file, bytes);
+                        let _ = crate::write_whole(&file, bytes);
                     }
                 }
                 Err(error) => log::info!("could not revalidate {path}: {error:#}"),
@@ -1019,7 +1019,7 @@ impl WebApi {
 
     pub fn save_local<T: Serialize>(&self, key: &str, value: &T) {
         if let Ok(bytes) = serde_json::to_vec(&(now_secs(), value)) {
-            let _ = std::fs::write(self.cache_file(key), bytes);
+            let _ = crate::write_whole(self.cache_file(key), bytes);
         }
     }
 
@@ -1344,7 +1344,7 @@ impl WebApi {
             return;
         };
         if let Ok(bytes) = serde_json::to_vec(&(CHANGED, value)) {
-            let _ = std::fs::write(&file, bytes);
+            let _ = crate::write_whole(&file, bytes);
         }
     }
 

@@ -212,7 +212,7 @@ impl Equalizer {
             presets: self.presets.lock().unwrap().clone(),
         };
         if let Ok(json) = serde_json::to_vec(&saved) {
-            let _ = std::fs::write(self.dir.join(FILE), json);
+            let _ = crate::write_whole(self.dir.join(FILE), json);
         }
     }
 }

@@ -77,6 +77,24 @@ fn web_error(error: anyhow::Error) -> CoreError {
     CoreError::Web(format!("{error:#}"))
 }
 
+/// Writes `path` whole or not at all: beside it first, then moved over it
+/// in one step (a replacing rename, on Windows too). Android kills the app
+/// whenever it likes, and a file cut mid-write read as empty: the Web API
+/// sign-in, or which file each kept song plays from, gone with it. Each
+/// write has its own temporary name, so two at once cannot mix.
+pub(crate) fn write_whole(path: impl AsRef<std::path::Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = path.as_ref();
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let temporary = path.with_file_name(name);
+    let written = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
 /// Jam calls are undocumented: every failure is logged for checking on the phone.
 fn jam_error(error: anyhow::Error) -> CoreError {
     log::warn!("jam: {error:#}");
@@ -1920,9 +1938,7 @@ impl Inner {
             "country": country,
             "catalogue": session.get_user_attribute("catalogue"),
         });
-        // Whole or not at all: read back broken, songs on the phone judged
-        // their availability with no country.
-        offline::write_whole(&self.cache_dir.join("account.json"), account.to_string().as_bytes());
+        let _ = crate::write_whole(self.cache_dir.join("account.json"), account.to_string());
     }
 
     /// A session that never connects, for playing songs on the phone: the
@@ -2031,7 +2047,7 @@ impl Inner {
         if let Some(id) = std::fs::read_to_string(&path).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
             return id;
         }
-        if let Err(e) = std::fs::write(&path, fresh) {
+        if let Err(e) = crate::write_whole(&path, fresh) {
             log::warn!("device id not kept: {e}");
         }
         fresh.to_owned()
@@ -2536,7 +2552,23 @@ fn load_track_cache(dir: &std::path::Path) -> HashMap<String, Track> {
 
 fn save_track_cache(dir: &std::path::Path, cache: &HashMap<String, Track>) {
     if let Ok(json) = serde_json::to_vec(cache) {
-        let _ = std::fs::write(dir.join("tracks.json"), json);
+        let _ = crate::write_whole(dir.join("tracks.json"), json);
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    #[test]
+    fn write_whole_replaces_and_leaves_no_temporary() {
+        let dir = std::env::temp_dir().join(format!("nexfy-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("grant.json");
+        super::write_whole(&file, "old").unwrap();
+        super::write_whole(&file, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

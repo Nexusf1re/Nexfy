@@ -48,7 +48,7 @@ impl AudioQuality {
             Self::High => "320",
             Self::Auto => "auto",
         };
-        let _ = std::fs::write(dir.join("audio_quality"), text);
+        let _ = crate::write_whole(dir.join("audio_quality"), text);
     }
 
     /// What streams on this network: Auto saves mobile data.
@@ -166,5 +166,5 @@ pub fn load_normalize(dir: &Path) -> bool {
 }
 
 pub fn save_normalize(dir: &Path, on: bool) {
-    let _ = std::fs::write(dir.join("normalize"), if on { "1" } else { "0" });
+    let _ = crate::write_whole(dir.join("normalize"), if on { "1" } else { "0" });
 }
