@@ -563,6 +563,8 @@ fun PlayerSheet(s: PlaybackSnapshot, controls: PlayerControls) {
             }
             // 0 to 1 into full-screen lyrics.
             val fullIn = animateFloatAsState(if (showLyrics && lyricsFull && settled) 1f else 0f, Motion.settle(169f), label = "full")
+            // All the way in, they cover what the cover lights around it.
+            val fullCovers by remember { derivedStateOf { fullIn.value >= 1f } }
             // 0 to 180 degrees as the cover turns over; past 90 the back shows.
             val turned = flipped && settled && !showLyrics
             val flip = animateFloatAsState(if (turned) 180f else 0f, Motion.turn(), label = "flip")
@@ -581,7 +583,10 @@ fun PlayerSheet(s: PlaybackSnapshot, controls: PlayerControls) {
                 scaleY = sc
             }
 
-            if (showFull) {
+            // Gone under full-screen lyrics, where its alpha is nothing: left
+            // there, it went on stepping the groove and redrawing every frame
+            // of the song for a light no one could see.
+            if (showFull && !fullCovers) {
                 Ambilight(
                     track.coverUrl,
                     s.playing,
