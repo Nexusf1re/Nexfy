@@ -932,12 +932,14 @@ fun PlayerSheet(s: PlaybackSnapshot, controls: PlayerControls) {
                         var drag by remember { mutableStateOf<Float?>(null) }
                         // The bar is redrawn with the frame clock, so it glides
                         // instead of stepping with the four reads a second the
-                        // times below are happy with.
-                        val tick = ambientClock()
+                        // times below are happy with. Paused, there is nothing to
+                        // glide: the clock stops, and a seek or a new snapshot
+                        // redraws the bar where it stands.
+                        val tick = if (s.playing || s.loading) ambientClock() else null
                         ThinSlider(
                             {
                                 drag ?: run {
-                                    tick.value
+                                    tick?.value
                                     s.currentPositionMs().toFloat() / duration
                                 }
                             },
@@ -946,7 +948,7 @@ fun PlayerSheet(s: PlaybackSnapshot, controls: PlayerControls) {
                                 drag?.let { controls.seek((it * duration).toLong()) }
                                 drag = null
                             },
-                            waiting = { tick.value; s.loading },
+                            waiting = { tick?.value; s.loading },
                             lit = s.playing && !s.loading,
                         )
                         val shown = drag?.let { (it * duration).toLong() } ?: position
