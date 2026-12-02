@@ -498,6 +498,9 @@ fun PlayerSheet(s: PlaybackSnapshot, controls: PlayerControls) {
                 if (!throwable && throwX.value != 0f) throwX.animateTo(0f, Motion.settle(520f))
             }
             val currentUri by rememberUpdatedState(track.uri)
+            // The tap handler below lives as long as the song, so it reads
+            // where the song is now rather than where it was when it started.
+            val latest by rememberUpdatedState(s)
             // Plain holder: set by a throw, read once by the cover transition.
             val thrown = remember { booleanArrayOf(false) }
             var tapHint by remember { mutableStateOf<Pair<Long, Int>?>(null) }
@@ -622,7 +625,7 @@ fun PlayerSheet(s: PlaybackSnapshot, controls: PlayerControls) {
                                     flipped = true
                                 }, onDoubleTap = { o ->
                                     val dir = if (o.x < size.width / 2) -1 else 1
-                                    controls.seek((position + dir * 10_000).coerceIn(0, duration))
+                                    controls.seek((latest.currentPositionMs() + dir * 10_000).coerceIn(0, duration))
                                     tapHint = System.nanoTime() to dir
                                 })
                             }
