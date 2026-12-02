@@ -20,6 +20,18 @@ const CACHE_LIMITER_POISON_MSG: &str = "cache limiter mutex should not be poison
 /// The extension of an audio file still being written; cached files have none.
 const PARTIAL: &str = "part";
 
+/// Write `bytes` beside `path` and move them there: metadata cut short was
+/// still found, so it was never fetched again, and the song it describes
+/// did not play offline.
+fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let partial = path.with_extension(PARTIAL);
+    let written = fs::write(&partial, bytes).and_then(|_| fs::rename(&partial, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    written
+}
+
 #[derive(Debug, Error)]
 pub enum CacheError {
     #[error("audio cache location is not configured")]
@@ -378,7 +390,7 @@ impl Cache {
 
     pub fn save_audio_key(&self, file: FileId, key: &[u8; 16]) {
         if let Some(path) = self.data_path("keys", &file.to_base16()) {
-            if let Err(e) = fs::write(&path, key) {
+            if let Err(e) = write_whole(&path, key) {
                 warn!("Could not keep audio key {path:?}: {e}");
             }
         }
@@ -391,7 +403,7 @@ impl Cache {
 
     pub fn save_metadata(&self, uri: &str, bytes: &[u8]) {
         if let Some(path) = self.data_path("meta", uri) {
-            if let Err(e) = fs::write(&path, bytes) {
+            if let Err(e) = write_whole(&path, bytes) {
                 warn!("Could not keep metadata {path:?}: {e}");
             }
         }

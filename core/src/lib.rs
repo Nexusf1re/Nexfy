@@ -1883,7 +1883,9 @@ impl Inner {
             "country": country,
             "catalogue": session.get_user_attribute("catalogue"),
         });
-        let _ = std::fs::write(self.cache_dir.join("account.json"), account.to_string());
+        // Whole or not at all: read back broken, songs on the phone judged
+        // their availability with no country.
+        offline::write_whole(&self.cache_dir.join("account.json"), account.to_string().as_bytes());
     }
 
     /// A session that never connects, for playing songs on the phone: the
