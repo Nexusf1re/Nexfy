@@ -83,6 +83,9 @@ fn jam_error(error: anyhow::Error) -> CoreError {
     web_error(error)
 }
 
+/// What a sign-in still waiting ends with when a new one starts.
+const LOGIN_REPLACED: &str = "substituído por um novo login";
+
 /// Which grant a pending browser sign-in is for.
 enum LoginTarget {
     Playback,
@@ -93,7 +96,7 @@ struct PendingLogin {
     target: LoginTarget,
     grant: auth::Grant,
     flow: auth::Flow,
-    listener: TcpListener,
+    listener: Arc<TcpListener>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -232,6 +235,11 @@ struct Inner {
     /// How this phone appears in Spotify's device list.
     device_name: String,
     pending_login: Mutex<Option<PendingLogin>>,
+    /// The redirect listener of the last sign-in, while a sign-in holds it:
+    /// a new one on the same port takes it over instead of finding it busy.
+    login_listener: Mutex<Weak<TcpListener>>,
+    /// Ends the sign-in waiting for its redirect, when a new one starts.
+    login_abort: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     web: Arc<WebApi>,
     offline: offline::Offline,
     connected: Mutex<Option<Connected>>,
@@ -299,6 +307,8 @@ impl NexfyCore {
                 cache_dir,
                 device_name,
                 pending_login: Mutex::new(None),
+                login_listener: Mutex::new(Weak::new()),
+                login_abort: Mutex::new(None),
                 connected: Mutex::new(None),
                 queue: Mutex::new(QueueState::default()),
                 track_cache: Mutex::new(tracks),
@@ -1787,8 +1797,25 @@ impl NexfyCore {
 }
 
 impl Inner {
+    /// A sign-in still waiting (the browser closed before Spotify answered,
+    /// or never opened) kept the redirect port for ten minutes, and signing
+    /// in again failed as if another app held it: a new one ends the old
+    /// and takes its port over.
     fn begin(&self, target: LoginTarget, grant: auth::Grant) -> Result<String, CoreError> {
-        let listener = auth::listen(&grant).map_err(|e| CoreError::Login(format!("{e:#}")))?;
+        if let Some(abort) = self.login_abort.lock().unwrap().take() {
+            let _ = abort.send(());
+        }
+        let held = self
+            .login_listener
+            .lock()
+            .unwrap()
+            .upgrade()
+            .filter(|listener| listener.local_addr().is_ok_and(|address| address.port() == grant.port));
+        let listener = match held {
+            Some(listener) => listener,
+            None => Arc::new(auth::listen(&grant).map_err(|e| CoreError::Login(format!("{e:#}")))?),
+        };
+        *self.login_listener.lock().unwrap() = Arc::downgrade(&listener);
         let flow = auth::begin(&grant);
         let url = flow.url.clone();
         *self.pending_login.lock().unwrap() = Some(PendingLogin {
@@ -1813,9 +1840,16 @@ impl Inner {
             .take()
             .filter(|p| expected(&p.target))
             .ok_or_else(|| CoreError::Login("nenhum login em andamento".into()))?;
-        let code = auth::wait_for_code(&pending.listener, &pending.flow)
-            .await
-            .map_err(|e| CoreError::Login(format!("{e:#}")))?;
+        let (abort, aborted) = tokio::sync::oneshot::channel();
+        *self.login_abort.lock().unwrap() = Some(abort);
+        let code = tokio::select! {
+            biased;
+            _ = aborted => Err(CoreError::Login(LOGIN_REPLACED.into())),
+            code = auth::wait_for_code(&pending.listener, &pending.flow) => {
+                code.map_err(|e| CoreError::Login(format!("{e:#}")))
+            }
+        }?;
+        drop(pending.listener);
         auth::exchange_code(&pending.grant, &pending.flow, &code)
             .await
             .map_err(|e| CoreError::Login(format!("{e:#}")))
@@ -2503,5 +2537,51 @@ fn load_track_cache(dir: &std::path::Path) -> HashMap<String, Track> {
 fn save_track_cache(dir: &std::path::Path, cache: &HashMap<String, Track>) {
     if let Ok(json) = serde_json::to_vec(cache) {
         let _ = std::fs::write(dir.join("tracks.json"), json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn core(name: &str) -> Arc<NexfyCore> {
+        let dir = std::env::temp_dir().join(format!("nexfy-core-{name}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        NexfyCore::new(dir.to_string_lossy().into_owned(), "test".into())
+    }
+
+    /// A web grant on a port nothing else uses.
+    fn grant() -> auth::Grant {
+        let mut grant = auth::Grant::web("test");
+        grant.port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        grant
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_never_waited_on_does_not_hold_the_port() {
+        let core = core("unwaited");
+        let grant = grant();
+        core.inner.begin(LoginTarget::Web(WebApp::Personal), grant.clone()).unwrap();
+        // The browser never opened: the next try finds the port held by the first.
+        core.inner.begin(LoginTarget::Web(WebApp::Personal), grant).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_sign_in_ends_the_one_still_waiting() {
+        let core = core("waiting");
+        let grant = grant();
+        let inner = core.inner.clone();
+        inner.begin(LoginTarget::Web(WebApp::Personal), grant.clone()).unwrap();
+        let waiting = tokio::spawn({
+            let inner = inner.clone();
+            async move { inner.finish(|_| true).await }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The browser was closed before Spotify answered; the user signs in again.
+        inner.begin(LoginTarget::Web(WebApp::Personal), grant).unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(3), waiting).await.unwrap().unwrap();
+        assert!(matches!(first, Err(CoreError::Login(message)) if message == LOGIN_REPLACED));
+        assert!(inner.pending_login.lock().unwrap().is_some(), "the new sign-in is ready to be waited on");
     }
 }

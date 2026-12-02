@@ -138,28 +138,33 @@ private fun AccountSection(actions: AppActions, onMessage: (String) -> Unit) {
     var web by remember { mutableStateOf<WebStatus?>(null) }
     var clientId by remember { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
+    /** Counts sign-ins started, so a replaced one does not report over the new one. */
+    var signIns by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(reload) {
         user = runCatching { core.restoreSession() }.getOrNull()
         web = core.webStatus().also { if (clientId.isEmpty()) clientId = it.personalClientId.orEmpty() }
     }
 
-    /** Run a browser sign-in and report how it went. */
+    /**
+     * Run a browser sign-in and report how it went. Tried again while one
+     * still waits, the core ends the old one: only the latest speaks.
+     */
     fun signIn(label: String, begin: suspend () -> String, finish: suspend () -> Unit) {
+        val attempt = ++signIns
         scope.launch {
-            onMessage(
-                try {
-                    val url = begin()
-                    actions.services.keepingAwake {
-                        actions.openBrowser(url)
-                        onMessage("Aguardando o Spotify no navegador…")
-                        finish()
-                    }
-                    "$label conectado"
-                } catch (e: Exception) {
-                    e.message ?: "Erro no login"
-                },
-            )
+            val outcome = try {
+                val url = begin()
+                actions.services.keepingAwake {
+                    actions.openBrowser(url)
+                    onMessage("Aguardando o Spotify no navegador…")
+                    finish()
+                }
+                "$label conectado"
+            } catch (e: Exception) {
+                e.message ?: "Erro no login"
+            }
+            if (attempt == signIns) onMessage(outcome)
             reload++
         }
     }
