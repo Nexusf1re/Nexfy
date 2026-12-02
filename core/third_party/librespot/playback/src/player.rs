@@ -1112,23 +1112,27 @@ impl PlayerTrackLoader {
         };
 
         // A file already in the cache plays first, in the same order: one kept
-        // at another quality costs no data and plays on a weak network.
+        // at another quality costs no data and plays on a weak network. Among
+        // those, one whose key is kept too: a song downloaded at both
+        // qualities, the key of one refused, picked the file it could not
+        // decrypt and did not play offline.
         let cache = self.session.cache();
-        let pick = |cached_only: bool| {
+        let here = |file_id: crate::core::FileId, with_key: bool| {
+            cache.is_some_and(|cache| {
+                cache.file_path(file_id).is_some_and(|path| path.exists())
+                    && (!with_key || cache.audio_key(file_id).is_some())
+            })
+        };
+        let pick = |cached_only: bool, with_key: bool| {
             formats.iter().find_map(|format| match audio_item.files.get(format) {
-                Some(&file_id)
-                    if !cached_only
-                        || cache.is_some_and(|cache| {
-                            cache.file_path(file_id).is_some_and(|path| path.exists())
-                        }) =>
-                {
+                Some(&file_id) if !cached_only || here(file_id, with_key) => {
                     Some((*format, file_id))
                 }
                 _ => None,
             })
         };
         let (format, file_id) =
-            match pick(true).or_else(|| pick(false)) {
+            match pick(true, true).or_else(|| pick(true, false)).or_else(|| pick(false, false)) {
                 Some(t) => t,
                 None => {
                     warn!(
@@ -1145,6 +1149,7 @@ impl PlayerTrackLoader {
 
         // This is only a loop to be able to reload the file if an error occurred
         // while opening a cached file.
+        let mut key_asked_again = false;
         loop {
             let encrypted_file = AudioFile::open(&self.session, file_id, bytes_per_second);
 
@@ -1175,6 +1180,7 @@ impl PlayerTrackLoader {
                     }
                 };
 
+            let has_key = key.is_some();
             let mut decrypted_file = AudioDecrypt::new(key, encrypted_file);
 
             let is_ogg_vorbis = AudioFiles::is_ogg_vorbis(format);
@@ -1232,6 +1238,19 @@ impl PlayerTrackLoader {
 
             let mut decoder = match decoder_type {
                 Ok(decoder) => decoder,
+                // Read with no key, a cached file fails because of the key, not
+                // the file: removing it threw a downloaded song away for a key
+                // that did not come (offline, or a weak network timing out).
+                // The key is asked once more while the session is up.
+                Err(e) if is_cached && !has_key => {
+                    if !key_asked_again && !self.session.is_invalid() {
+                        warn!("Unable to read cached audio file without its key: {e}. Asking the key again.");
+                        key_asked_again = true;
+                        continue;
+                    }
+                    error!("Unable to read cached audio file without its key: {e}");
+                    return Err(LoadError::after_decoder_failure(audio_key_unavailable));
+                }
                 Err(e) if is_cached => {
                     warn!("Unable to read cached audio file: {e}. Trying to download it.");
 
