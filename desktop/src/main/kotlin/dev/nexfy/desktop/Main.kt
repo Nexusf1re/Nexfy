@@ -185,7 +185,11 @@ private fun Root(frame: WindowFrame, window: ComposeWindow) {
             // services are built before the session is asked for.
             val opened = DesktopServices(core, scope)
             opened.start()
-            core.restoreSession()
+            // Opened with no network (a laptop waking, Wi-Fi not up yet) the
+            // session cannot come back now, and that failure used to replace
+            // the whole window with its stack trace. The app opens without it,
+            // plays what is kept, and the network returning brings it back.
+            runCatching { core.restoreSession() }.onFailure { System.err.println("session not restored: ${it.message}") }
             services = opened
         } catch (error: Throwable) {
             failure = error.stackTraceToString().lineSequence().take(8).joinToString("\n")
