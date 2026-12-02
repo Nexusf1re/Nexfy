@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,11 +63,17 @@ struct Synced {
 /// Sets read this run, by disk key, with when they were last synced.
 static SETS: LazyLock<Mutex<HashMap<String, (Instant, Synced)>>> = LazyLock::new(Default::default);
 
+/// Writes made this run; moved only while [SETS] is held. A read that
+/// began before one may come back without it.
+static WRITES: AtomicU64 = AtomicU64::new(0);
+
 /// Drops the sets read this run, after a change written around the session
 /// (through the Web API): the next read syncs from the saved copy, which
 /// brings the change, instead of answering from memory without it.
 pub fn forget_sets() {
-    SETS.lock().unwrap().clear();
+    let mut sets = SETS.lock().unwrap();
+    WRITES.fetch_add(1, Ordering::SeqCst);
+    sets.clear();
 }
 
 /// The set a URI is saved in, None for what the session does not handle
@@ -183,6 +190,7 @@ async fn items(web: &WebApi, session: &Session, set: &'static str, refresh: bool
         }
     }
     let base = known.map(|(_, synced)| synced).or_else(|| web.load_local::<Synced>(&key, STALE));
+    let since = WRITES.load(Ordering::SeqCst);
     let read = async {
         if let Some(base) = base.as_ref().filter(|base| !base.sync_token.is_empty()) {
             match read_delta(session, set, base).await {
@@ -195,9 +203,15 @@ async fn items(web: &WebApi, session: &Session, set: &'static str, refresh: bool
     };
     match read.await {
         Ok(synced) => {
-            web.save_local(&key, &synced);
             let items = synced.items.clone();
-            SETS.lock().unwrap().insert(key, (Instant::now(), synced));
+            let mut sets = SETS.lock().unwrap();
+            // A like made while this read was out is in the copies already
+            // and maybe not in this read: kept over them, it vanished from
+            // Liked songs until the set was read again ten minutes later.
+            if WRITES.load(Ordering::SeqCst) == since {
+                web.save_local(&key, &synced);
+                sets.insert(key, (Instant::now(), synced));
+            }
             Ok(items)
         }
         Err(error) => match base {
@@ -388,6 +402,7 @@ async fn write(web: &WebApi, session: &Session, set: &'static str, uris: &[Strin
     // without reading the set again.
     let key = set_key(session, set);
     let mut sets = SETS.lock().unwrap();
+    WRITES.fetch_add(1, Ordering::SeqCst);
     let mut from_disk: Option<Synced>;
     let synced = match sets.get_mut(&key) {
         Some((_, synced)) => Some(synced),
