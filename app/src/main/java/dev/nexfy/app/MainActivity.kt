@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import dev.nexfy.app.playback.PlaybackService
 import dev.nexfy.app.ui.SpotifyLinks
 import dev.nexfy.app.ui.NexfyRoot
@@ -45,6 +46,9 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var controller by mutableStateOf<MediaController?>(null)
+
+    /** The controller being built since onStart, released in onStop whether it has arrived or not. */
+    private var connecting: ListenableFuture<MediaController>? = null
     private var jank: JankStats? = null
 
     private val askNotifications =
@@ -131,7 +135,12 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
         val future = MediaController.Builder(this, token).buildAsync()
-        future.addListener({ controller = future.get() }, ContextCompat.getMainExecutor(this))
+        connecting = future
+        future.addListener({
+            // Stopped before it connected: onStop already released it.
+            if (connecting !== future || future.isCancelled) return@addListener
+            controller = runCatching { future.get() }.getOrNull()
+        }, ContextCompat.getMainExecutor(this))
         (application as NexfyApp).visible.value = true
         jank?.isTrackingEnabled = true
         systemStill = systemAnimationsOff(this)
@@ -140,7 +149,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         (application as NexfyApp).visible.value = false
         jank?.isTrackingEnabled = false
-        controller?.release()
+        // Also one still connecting: let go of only once it arrived, it stayed
+        // bound to the service and kept it (and the process) up for good.
+        connecting?.let(MediaController::releaseFuture)
+        connecting = null
         controller = null
         super.onStop()
     }
