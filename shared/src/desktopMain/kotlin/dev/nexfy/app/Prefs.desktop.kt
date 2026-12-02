@@ -53,19 +53,19 @@ private fun moveDataFrom(old: File, into: File) {
  */
 private class FilePrefs(private val file: File) : Prefs {
     private val values = Properties().apply {
-        if (file.exists()) file.inputStream().use { load(it) }
+        // Versions before replaceFile deleted the file before moving the new
+        // one over it: a crash between the two left only the new one.
+        val source = file.takeIf { it.exists() } ?: File(file.parentFile, file.name + ".new").takeIf { it.exists() }
+        // A file that does not read (a broken escape) costs the settings, not every start.
+        runCatching { source?.inputStream()?.use { load(it) } }
     }
 
     @Synchronized
     private fun flush() {
-        val temporary = File(file.parentFile, file.name + ".new")
-        temporary.outputStream().use { values.store(it, "Nexfy") }
-        temporary.renameTo(file).let { moved ->
-            // Windows refuses to rename over a file that exists.
-            if (!moved) {
-                file.delete()
-                temporary.renameTo(file)
-            }
+        try {
+            replaceFile(file) { values.store(it, "Nexfy") }
+        } catch (_: java.io.IOException) {
+            // A full disk: the change holds until the next write, not past a restart.
         }
     }
 
