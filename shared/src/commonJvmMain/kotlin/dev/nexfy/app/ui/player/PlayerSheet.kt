@@ -1240,7 +1240,9 @@ private fun BoxScope.SeekRipple(id: Long, dir: Int) {
     val ink = artInk()
     val v = remember(id) { Animatable(0f) }
     LaunchedEffect(id) { v.animateTo(1f, Motion.enter(Motion.ExtraLong)) }
-    if (v.value >= 1f) return
+    // Composition asks only whether it is over; the wash itself is drawn.
+    val over by remember(v) { derivedStateOf { v.value >= 1f } }
+    if (over) return
     Box(
         Modifier.align(if (dir < 0) Alignment.CenterStart else Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.5f)
             .graphicsLayer { alpha = 1f - v.value }

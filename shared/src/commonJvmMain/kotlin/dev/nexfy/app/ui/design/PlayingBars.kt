@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -51,7 +52,9 @@ fun PlayingBars(color: Color, modifier: Modifier) {
     val playing = LocalPlaying.current
     // How much they bounce: eases to rest on pause and back on play.
     val swing by animateFloatAsState(if (playing) 1f else 0f, tween(260), label = "bars")
-    val clock = if (playing || swing > 0f) ambientClock() else null
+    // Composition asks only whether they still move; the swing itself is drawn.
+    val moving by remember { derivedStateOf { swing > 0f } }
+    val clock = if (playing || moving) ambientClock() else null
     Canvas(modifier) {
         val t = (clock?.value ?: 0L) / 1000f
         val gap = size.width * .16f

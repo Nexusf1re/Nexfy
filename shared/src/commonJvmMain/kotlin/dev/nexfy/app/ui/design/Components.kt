@@ -569,7 +569,9 @@ private fun HoverPlay(shown: Boolean, onPlay: () -> Unit, modifier: Modifier) {
     val haptics = rememberHaptics()
     val accent = dev.nexfy.app.ui.theme.accentColor()
     val rise by animateFloatAsState(if (shown) 1f else 0f, Motion.settle(420f), label = "hoverPlay")
-    if (rise <= .01f) return
+    // Composition asks only whether it is there; the rise itself is drawn.
+    val there by remember { derivedStateOf { rise > .01f } }
+    if (!there) return
     Box(
         modifier.size(44.dp)
             .graphicsLayer {
@@ -750,6 +752,10 @@ fun TrackRow(
     val offset = remember { Animatable(0f) }
     var width by remember { mutableFloatStateOf(1f) }
     var armed by remember { mutableStateOf(false) }
+    // Whether the row is off its place, the only thing composition needs of
+    // the swipe: read as the offset itself, every frame of a drag and of the
+    // spring back recomposed the row.
+    val swiped by remember { derivedStateOf { offset.value > 0f } }
     // Read only where drawn or on the playing row: a colour change then
     // redraws the swipe wash and recomposes one row, not every row.
     val accent = dev.nexfy.app.ui.theme.accentState()
@@ -806,7 +812,7 @@ fun TrackRow(
                 },
             )
             .weightedPress(press, 16.dp).clip(RoundedCornerShape(16.dp))
-            .background(if (offset.value > 0f) c.background else Color.Transparent)
+            .background(if (swiped) c.background else Color.Transparent)
             .combinedClickable(press, null, onClick = onClick, onLongClick = onLongClick)
             .alpha(if (track.playable) 1f else .4f)
             .padding(vertical = 4.dp),
