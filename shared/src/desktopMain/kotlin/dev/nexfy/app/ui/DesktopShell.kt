@@ -163,6 +163,7 @@ import dev.nexfy.app.ui.design.glassSource
 import dev.nexfy.app.ui.design.liquidGlass
 import dev.nexfy.app.ui.design.rememberHaptics
 import dev.nexfy.app.ui.player.DevicesSheet
+import dev.nexfy.app.ui.player.LINE_LEAD_MS
 import dev.nexfy.app.ui.player.LyricsState
 import dev.nexfy.app.ui.player.LyricsView
 import dev.nexfy.app.ui.player.PlayPauseGlyph
@@ -1592,12 +1593,19 @@ internal fun LyricsPane(s: PlaybackSnapshot, actions: AppActions, modifier: Modi
             LyricsState.Failed
         }
     }
-    // Timed lines follow the song, so the position is read every frame; a
-    // paused song is read once.
-    val position by produceState(s.currentPositionMs(), s) {
+    // The position only says which line is the current one: the word sweep
+    // keeps its own clock. So it is read as the next timed line comes due,
+    // not on every frame, which recomposed every line on show at the
+    // screen's refresh rate. A paused song is read once, and a seek or a
+    // skip is a new snapshot, which starts this again.
+    val position by produceState(s.currentPositionMs(), s, lyrics) {
         value = s.currentPositionMs()
         if (!s.playing) return@produceState
+        val found = (lyrics as? LyricsState.Found)?.lyrics?.takeIf { it.synced } ?: return@produceState
+        val starts = found.lines.mapNotNull { it.atMs?.toLong() }
         while (true) {
+            val due = starts.firstOrNull { it > value + LINE_LEAD_MS } ?: return@produceState
+            delay((due - LINE_LEAD_MS - value).coerceIn(1L, 1_000L))
             withFrameMillis { }
             value = s.currentPositionMs()
         }

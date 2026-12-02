@@ -1476,6 +1476,9 @@ sealed interface LyricsState {
     data class Found(val lyrics: Lyrics) : LyricsState
 }
 
+/** How far ahead of its time a timed line becomes the current one. */
+internal const val LINE_LEAD_MS = 250L
+
 /**
  * Scrolling lyrics: the current line is large and sharp and stays near the
  * top third; the others shrink, fade and blur with their distance. Tapping
@@ -1526,7 +1529,7 @@ internal fun LyricsView(
     val lyrics = found.lyrics
     val lines = lyrics.lines
     val current = if (lyrics.synced) {
-        lines.indexOfLast { (it.atMs?.toLong() ?: Long.MAX_VALUE) <= position + 250 }
+        lines.indexOfLast { (it.atMs?.toLong() ?: Long.MAX_VALUE) <= position + LINE_LEAD_MS }
     } else {
         -1
     }
