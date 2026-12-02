@@ -66,8 +66,20 @@ impl<T: std::fmt::Debug> std::error::Error for Cut<T> {}
 /// Pages after the first of a long list: they change less than the first.
 const PAGE_TTL: Duration = Duration::from_secs(3600);
 
-/// Saved time of a cached read changed by the user: read again before use.
-const CHANGED: u64 = 0;
+/// Set in the saved time of a cached read the user changed since: read it
+/// again before use. The rest is still when it was read, so the reads that
+/// take any copy when Spotify does not answer still find it. (Before, the
+/// mark was 0 in place of the time, and such a copy looked too old to use.)
+const CHANGED: u64 = 1 << 63;
+
+fn is_changed(saved: u64) -> bool {
+    saved == 0 || saved & CHANGED != 0
+}
+
+/// When a copy was read, whether or not it was marked changed since.
+fn read_at(saved: u64) -> u64 {
+    saved & !CHANGED
+}
 
 /// "13 h", "40 min" or "20 s", for a pause Spotify asked for.
 fn pause_label(wait: Duration) -> String {
@@ -872,7 +884,7 @@ impl WebApi {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
         if let Some((saved, value)) = &cached {
-            if !refresh && *saved != CHANGED {
+            if !refresh && !is_changed(*saved) {
                 if now_secs().saturating_sub(*saved) >= ttl.as_secs() {
                     self.revalidate(path.to_owned(), route, file.clone(), since);
                 }
@@ -1012,11 +1024,26 @@ impl WebApi {
         Ok(tracks)
     }
 
-    /// Disk cache for data that does not come from the Web API.
+    /// Disk cache for data that does not come from the Web API: a copy
+    /// younger than `ttl` and not changed since.
     pub fn load_local<T: DeserializeOwned>(&self, key: &str, ttl: Duration) -> Option<T> {
         let (saved, value): (u64, serde_json::Value) =
             serde_json::from_slice(&std::fs::read(self.cache_file(key)).ok()?).ok()?;
-        if now_secs().saturating_sub(saved) >= ttl.as_secs() {
+        if is_changed(saved) || now_secs().saturating_sub(saved) >= ttl.as_secs() {
+            return None;
+        }
+        serde_json::from_value(value).ok()
+    }
+
+    /// The copy [load_local](Self::load_local) keeps, read up to `max_age`
+    /// ago even if changed since: for when Spotify does not answer, where
+    /// the list as it was beats none. An edit marks its playlist changed,
+    /// and if the read right after failed (a weak network, or offline),
+    /// its page and the library had nothing to show until one succeeded.
+    pub fn load_saved<T: DeserializeOwned>(&self, key: &str, max_age: Duration) -> Option<T> {
+        let (saved, value): (u64, serde_json::Value) =
+            serde_json::from_slice(&std::fs::read(self.cache_file(key)).ok()?).ok()?;
+        if now_secs().saturating_sub(read_at(saved)) >= max_age.as_secs() {
             return None;
         }
         serde_json::from_value(value).ok()
@@ -1380,11 +1407,11 @@ impl WebApi {
         // Bounded, in case Spotify ever sends `next` links that loop.
         for _ in 0..=MAX_ITEMS {
             let file = self.cache_file(&path);
-            let Some((_, value)) = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<(u64, serde_json::Value)>(&bytes).ok()) else {
+            let Some((saved, value)) = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<(u64, serde_json::Value)>(&bytes).ok()) else {
                 return;
             };
             let next = value.get("next").and_then(|next| next.as_str()).map(str::to_owned);
-            if let Ok(bytes) = serde_json::to_vec(&(CHANGED, value)) {
+            if let Ok(bytes) = serde_json::to_vec(&(saved | CHANGED, value)) {
                 let _ = crate::write_whole(&file, bytes);
             }
             match next {
@@ -1628,9 +1655,25 @@ mod tests {
         cache.1.forget(first);
 
         for page in [first, second, third] {
-            assert_eq!(cache.stamp(page), CHANGED, "{page}");
+            assert!(is_changed(cache.stamp(page)), "{page}");
         }
-        assert_ne!(cache.stamp(other), CHANGED);
+        assert!(!is_changed(cache.stamp(other)));
+    }
+
+    #[test]
+    fn a_changed_copy_still_answers_when_spotify_does_not() {
+        let cache = Scratch::new("forget-fallback");
+        let web = &cache.1;
+        web.save_local("session:playlist5:x", &vec!["a"]);
+        web.forget("session:playlist5:x");
+        let fresh = Duration::from_secs(20 * 60);
+        let month = Duration::from_secs(30 * 86_400);
+        assert_eq!(web.load_local::<Vec<String>>("session:playlist5:x", fresh), None);
+        assert_eq!(web.load_local::<Vec<String>>("session:playlist5:x", month), None);
+        assert_eq!(web.load_saved::<Vec<String>>("session:playlist5:x", month), Some(vec!["a".to_owned()]));
+        // How it was marked before: no time left to judge it by.
+        std::fs::write(web.cache_file("session:playlist5:y"), b"[0,[\"b\"]]").unwrap();
+        assert_eq!(web.load_saved::<Vec<String>>("session:playlist5:y", month), None);
     }
 
     #[test]

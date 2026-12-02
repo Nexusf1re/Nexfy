@@ -468,7 +468,7 @@ impl NexfyCore {
                 }
                 match web.my_playlists(refresh).await {
                     Ok(playlists) => Ok(playlists),
-                    Err(error) => match web.load_local::<Vec<Playlist>>(KEY, std::time::Duration::from_secs(30 * 86_400)) {
+                    Err(error) => match web.load_saved::<Vec<Playlist>>(KEY, std::time::Duration::from_secs(30 * 86_400)) {
                         Some(saved) => Ok(saved),
                         None => match error.downcast::<webapi::Cut<Playlist>>() {
                             Ok(cut) => Ok(cut.0),
@@ -500,7 +500,7 @@ impl NexfyCore {
                 let session = session.clone();
                 async move {
                     let saved = web
-                        .load_local::<PlaylistDetail>(&format!("session:playlist5:{id}"), std::time::Duration::from_secs(30 * 86_400))
+                        .load_saved::<PlaylistDetail>(&format!("session:playlist5:{id}"), std::time::Duration::from_secs(30 * 86_400))
                         .and_then(|detail| detail.playlist.image_url);
                     if saved.is_some() {
                         return (i, saved);
@@ -554,7 +554,7 @@ impl NexfyCore {
             }
             Err(error) => {
                 log::info!("playlist {id} via Web API: {error}");
-                if let Some(saved) = web.load_local::<PlaylistDetail>(&key, std::time::Duration::from_secs(30 * 86_400)) {
+                if let Some(saved) = web.load_saved::<PlaylistDetail>(&key, std::time::Duration::from_secs(30 * 86_400)) {
                     return Ok(saved);
                 }
                 self.web_playlist(&id, refresh).await
@@ -653,7 +653,7 @@ impl NexfyCore {
         let saved = self
             .inner
             .web
-            .load_local::<Vec<Playlist>>("session:rootlist", std::time::Duration::from_secs(30 * 86_400))
+            .load_saved::<Vec<Playlist>>("session:rootlist", std::time::Duration::from_secs(30 * 86_400))
             .and_then(|all| all.into_iter().find(|p| p.id == id));
         if saved.is_some() {
             return saved;
