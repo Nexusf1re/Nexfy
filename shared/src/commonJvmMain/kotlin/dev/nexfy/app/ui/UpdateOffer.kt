@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.nexfy.app.Release
@@ -81,10 +82,16 @@ fun UpdateBanner(updates: UpdateOffers?, onOpen: () -> Unit, modifier: Modifier)
                     .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Nexfy ${release.version} disponível", color = Color.White, fontSize = 14.sp)
+                // With large system fonts the message gives way, so "Atualizar"
+                // stays one word and the close button stays on screen.
+                Text(
+                    "Nexfy ${release.version} disponível", Modifier.weight(1f, fill = false),
+                    color = Color.White, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                     "Atualizar", Modifier.padding(start = 12.dp),
                     color = accentColor(), fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, softWrap = false,
                 )
                 Icon(
                     Icons.Rounded.Close, "Agora não", tint = Color.White.copy(.6f),
