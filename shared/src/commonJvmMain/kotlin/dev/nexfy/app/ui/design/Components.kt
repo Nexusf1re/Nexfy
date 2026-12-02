@@ -963,9 +963,16 @@ fun collapseOf(list: LazyListState): State<Float> {
 fun CollectionBackdrop(art: String?, collapse: State<Float>, modifier: Modifier = Modifier) {
     val bg = MaterialTheme.colorScheme.background
     val pale = !MaterialTheme.colorScheme.isDark
+    // Covered whole once the list is scrolled past its header.
+    val covered by remember(collapse) { derivedStateOf { collapse.value >= 1f } }
     Box(modifier) {
-        // Hidden once the list covers it: no layer is drawn at alpha 0.
-        LivingArtwork(art, Modifier.fillMaxSize().graphicsLayer { alpha = (1f - collapse.value).coerceIn(0f, 1f) }, dim = .25f, pale = pale)
+        // Hidden once the list covers it: no layer is drawn at alpha 0, and
+        // its drift stops, which went on asking for frames all the way down
+        // a long playlist.
+        LivingArtwork(
+            art, Modifier.fillMaxSize().graphicsLayer { alpha = (1f - collapse.value).coerceIn(0f, 1f) },
+            dim = .25f, pale = pale, hidden = covered,
+        )
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(0f to Color.Transparent, .30f to Color.Transparent, .55f to bg.copy(alpha = .85f), .75f to bg),

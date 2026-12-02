@@ -162,14 +162,16 @@ fun contentFor(background: Color): Color =
  * frame without recomposing (states are read in the draw lambda). With
  * "Fundo animado" off it is drawn once, at a fixed phase. [pale] washes it
  * toward white instead of darkening it, for dark text on a light theme.
+ * [hidden] says something opaque covers it whole: it holds still, since a
+ * drift no one sees would still draw thirty frames a second.
  */
 @Composable
-fun LivingArtwork(art: String?, modifier: Modifier = Modifier, dim: Float = .25f, pale: Boolean = false) {
+fun LivingArtwork(art: String?, modifier: Modifier = Modifier, dim: Float = .25f, pale: Boolean = false, hidden: Boolean = false) {
     val colors = rememberCoverPalette(art)
     val animated = colors.map { animateColorAsState(it, Motion.standard(1200), label = "mesh") }
     val context = LocalPlatformContext.current
     val allowed = remember { motionAllowed(context) }
-    val moving = allowed && LocalLook.current.animatedBackdrop
+    val moving = allowed && LocalLook.current.animatedBackdrop && !hidden
     // A 36 s orbit, on the ambient clock: 30 frames a second, not 120.
     val clock = if (moving) ambientClock() else null
     // Drawn into a quarter-size layer and scaled up: the soft gradients look
