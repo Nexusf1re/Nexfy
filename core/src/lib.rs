@@ -2325,6 +2325,11 @@ impl Inner {
         if self.web.is_offline() {
             return Err(CoreError::Web("sem conexão com a internet".into()));
         }
+        // Signed out, no saved login is on its way: waiting for one held every
+        // screen on its placeholders for ten seconds before it said so.
+        if self.connected.lock().unwrap().is_none() && self.cache()?.credentials().is_none() {
+            return Err(CoreError::Session("não conectado".into()));
+        }
         // At launch the screens ask before the saved login reconnects:
         // wait for it briefly rather than fall back to the Web API.
         for _ in 0..40 {
