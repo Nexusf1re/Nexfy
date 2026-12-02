@@ -17,6 +17,9 @@ use crate::{Error, FileId, authentication::Credentials, error::ErrorKind};
 
 const CACHE_LIMITER_POISON_MSG: &str = "cache limiter mutex should not be poisoned";
 
+/// The extension of an audio file still being written; cached files have none.
+const PARTIAL: &str = "part";
+
 #[derive(Debug, Error)]
 pub enum CacheError {
     #[error("audio cache location is not configured")]
@@ -188,6 +191,13 @@ impl FsSizeLimiter {
                 }
                 Ok(file_type) if file_type.is_file() => {
                     let path = entry.path();
+                    // Left by a save cut short: never a song, only its space.
+                    if path.extension().is_some_and(|ext| ext == PARTIAL) {
+                        if let Err(e) = fs::remove_file(&path) {
+                            warn!("Could not remove partial file {path:?}: {e}");
+                        }
+                        continue;
+                    }
                     match Self::get_metadata(&path) {
                         Ok((access_time, size)) => {
                             limiter.add(&path, size, access_time);
@@ -515,18 +525,33 @@ impl Cache {
         }
     }
 
+    /// Written beside its place and moved there once whole: a file cut short
+    /// (the app killed, the disk full) at its own name looked complete, was
+    /// never fetched again and played cut short.
     pub fn save_file<F: Read>(&self, file: FileId, contents: &mut F) -> Result<PathBuf, Error> {
         if let Some(path) = self.file_path(file) {
             if let Some(parent) = path.parent() {
-                if let Ok(size) = fs::create_dir_all(parent)
-                    .and_then(|_| File::create(&path))
-                    .and_then(|mut file| io::copy(contents, &mut file))
-                {
-                    if let Some(limiter) = self.size_limiter.as_deref() {
-                        limiter.add(&path, size);
-                        limiter.prune()?;
+                let partial = path.with_extension(PARTIAL);
+                let written = fs::create_dir_all(parent)
+                    .and_then(|_| File::create(&partial))
+                    .and_then(|mut file| {
+                        let size = io::copy(contents, &mut file)?;
+                        file.sync_all()?;
+                        Ok(size)
+                    })
+                    .and_then(|size| fs::rename(&partial, &path).map(|_| size));
+                match written {
+                    Ok(size) => {
+                        if let Some(limiter) = self.size_limiter.as_deref() {
+                            limiter.add(&path, size);
+                            limiter.prune()?;
+                        }
+                        return Ok(path);
                     }
-                    return Ok(path);
+                    Err(e) => {
+                        warn!("Could not save {path:?} to the cache: {e}");
+                        let _ = fs::remove_file(&partial);
+                    }
                 }
             }
         }
@@ -673,6 +698,45 @@ mod test {
         limiter.add(Path::new("f"), 500, ordered_time(2));
         assert!(limiter.remove(Path::new("c")));
         assert!(!limiter.exceeds_limit());
+    }
+
+    /// Gives a few bytes, then fails, as a disk filling up or a cut stream.
+    struct Breaks(usize);
+
+    impl Read for Breaks {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0 == 0 {
+                return Err(io::Error::other("cut"));
+            }
+            let n = self.0.min(buf.len());
+            buf[..n].fill(7);
+            self.0 -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_save_cut_short_leaves_nothing_that_looks_cached() {
+        let root = std::env::temp_dir().join(format!("librespot-partial-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cache = Cache::new(None, None, Some(&root), Some(u64::MAX)).unwrap();
+        let file = FileId::from(&[0xab; 20][..]);
+        let path = cache.file_path(file).unwrap();
+
+        assert!(cache.save_file(file, &mut Breaks(100)).is_err());
+        assert!(!path.exists());
+        assert!(!path.with_extension(PARTIAL).exists());
+        assert_eq!(cache.audio_usage(), Some((0, 0)));
+
+        assert_eq!(cache.save_file(file, &mut &[1u8; 64][..]).unwrap(), path);
+        assert_eq!(fs::read(&path).unwrap().len(), 64);
+
+        // One left by a process killed mid-save goes at the next start.
+        fs::write(path.with_extension(PARTIAL), [1u8; 10]).unwrap();
+        let again = Cache::new(None, None, Some(&root), Some(u64::MAX)).unwrap();
+        assert!(!path.with_extension(PARTIAL).exists());
+        assert_eq!(again.audio_usage(), Some((64, 0)));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
