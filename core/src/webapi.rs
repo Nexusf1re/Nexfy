@@ -1338,13 +1338,26 @@ impl WebApi {
 
     /// Marks the cached copy of a read as changed: the next read asks
     /// Spotify first, and still has the copy if Spotify does not answer.
+    /// The pages after a list's first, cached under the `next` links the
+    /// copies carry, are marked too: a song added to a long playlist lands
+    /// on its last page, which [all_pages](Self::all_pages) otherwise kept
+    /// serving from before the change.
     pub(crate) fn forget(&self, path: &str) {
-        let file = self.cache_file(path);
-        let Some((_, value)) = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<(u64, serde_json::Value)>(&bytes).ok()) else {
-            return;
-        };
-        if let Ok(bytes) = serde_json::to_vec(&(CHANGED, value)) {
-            let _ = crate::write_whole(&file, bytes);
+        let mut path = path.to_owned();
+        // Bounded, in case Spotify ever sends `next` links that loop.
+        for _ in 0..=MAX_ITEMS {
+            let file = self.cache_file(&path);
+            let Some((_, value)) = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<(u64, serde_json::Value)>(&bytes).ok()) else {
+                return;
+            };
+            let next = value.get("next").and_then(|next| next.as_str()).map(str::to_owned);
+            if let Ok(bytes) = serde_json::to_vec(&(CHANGED, value)) {
+                let _ = crate::write_whole(&file, bytes);
+            }
+            match next {
+                Some(next) => path = next,
+                None => return,
+            }
         }
     }
 
@@ -1537,6 +1550,54 @@ mod tests {
         ];
         assert_eq!(pick_image(&images).as_deref(), Some("300"));
         assert_eq!(pick_image(&images[2..]).as_deref(), Some("64"));
+    }
+
+    /// A cache in its own directory, removed when dropped.
+    struct Scratch(PathBuf, WebApi);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("nexfy-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let web = WebApi::new(&dir);
+            Scratch(dir, web)
+        }
+
+        fn put(&self, path: &str, value: serde_json::Value) {
+            std::fs::write(self.1.cache_file(path), serde_json::to_vec(&(now_secs(), value)).unwrap()).unwrap();
+        }
+
+        fn stamp(&self, path: &str) -> u64 {
+            let (saved, _): (u64, serde_json::Value) =
+                serde_json::from_slice(&std::fs::read(self.1.cache_file(path)).unwrap()).unwrap();
+            saved
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn forgetting_a_list_marks_its_later_pages() {
+        let cache = Scratch::new("forget-pages");
+        let first = "/playlists/x/items?limit=100&market=from_token";
+        let second = "https://api.spotify.com/v1/playlists/x/items?offset=100&limit=100";
+        let third = "https://api.spotify.com/v1/playlists/x/items?offset=200&limit=100";
+        cache.put(first, serde_json::json!({ "items": [], "total": 250, "next": second }));
+        cache.put(second, serde_json::json!({ "items": [], "total": 250, "next": third }));
+        cache.put(third, serde_json::json!({ "items": [], "total": 250, "next": null }));
+        let other = "/playlists/y/items?limit=100&market=from_token";
+        cache.put(other, serde_json::json!({ "items": [], "total": 0, "next": null }));
+
+        cache.1.forget(first);
+
+        for page in [first, second, third] {
+            assert_eq!(cache.stamp(page), CHANGED, "{page}");
+        }
+        assert_ne!(cache.stamp(other), CHANGED);
     }
 }
 
