@@ -2045,12 +2045,26 @@ impl Inner {
             Some(connected) => Some(connected.spirc.clone()),
             None => None,
         };
+        let replacing = old.is_some();
         if let Some(spirc) = old {
             let _ = spirc.shutdown();
         }
-        let session = self.new_session()?;
-        let player = self.build_player(&session)?;
-        let spirc = self.start_spirc(&session, player.clone(), credentials).await?;
+        let started = async {
+            let session = self.new_session()?;
+            let player = self.build_player(&session)?;
+            let spirc = self.start_spirc(&session, player.clone(), credentials).await?;
+            Ok::<_, CoreError>((session, player, spirc))
+        }
+        .await;
+        let (session, player, spirc) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                if replacing {
+                    self.drop_stale_session();
+                }
+                return Err(error);
+            }
+        };
         self.save_account(&session);
 
         let username = session.username();
@@ -2138,9 +2152,20 @@ impl Inner {
             .map(|connected| connected.player.clone())
             .ok_or_else(|| CoreError::Session("não conectado".into()))?;
         let _ = old_spirc.shutdown();
-        let session = self.new_session()?;
-        player.set_session(session.clone());
-        let spirc = self.start_spirc(&session, player, self.stored_credentials()?).await?;
+        let started = async {
+            let session = self.new_session()?;
+            player.set_session(session.clone());
+            let spirc = self.start_spirc(&session, player, self.stored_credentials()?).await?;
+            Ok::<_, CoreError>((session, spirc))
+        }
+        .await;
+        let (session, spirc) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                self.drop_stale_session();
+                return Err(error);
+            }
+        };
         let restored = match snapshot {
             Some(snapshot) => match spirc.restore_playback(snapshot) {
                 Ok(()) => true,
@@ -2157,6 +2182,17 @@ impl Inner {
         }
         self.orphaned.store(!restored && self.loaded.load(Ordering::Relaxed), Ordering::Relaxed);
         Ok(restored)
+    }
+
+    /// The Connect device kept here was shut down and no new one came up
+    /// (the network failed midway). Its session can still look alive, after
+    /// a renewal or a new sign-in: every command then went to the dead
+    /// device and failed, and nothing reconnected until the app restarted.
+    /// Marked down, the next use reconnects.
+    fn drop_stale_session(&self) {
+        if let Some(connected) = self.connected.lock().unwrap().as_ref() {
+            connected.session.shutdown();
+        }
     }
 
     /// Reconnect a session that dropped with a song in the player, and put
