@@ -161,10 +161,16 @@ impl Offline {
         }
     }
 
-    /// How many of `uris` are on the phone, from what is known locally.
+    /// How many of `uris` are on the phone, from what is known locally: the
+    /// audio with what plays it offline, its key and its metadata. Counted
+    /// by the audio alone, a song whose key Spotify refused (and every song
+    /// downloaded in the pause after a refusal) showed as on the phone, was
+    /// never asked for again, and did not play with no connection.
     pub fn cached_count(&self, cache: &Cache, uris: &[String]) -> u32 {
         uris.iter()
+            .filter(|uri| cache.metadata(uri).is_some())
             .filter_map(|uri| self.known_file(uri))
+            .filter(|&file| cache.audio_key(file).is_some())
             .filter(|&file| cache.file_path(file).is_some_and(|path| path.exists()))
             .count() as u32
     }
@@ -426,6 +432,27 @@ mod tests {
         let again = Offline::new(&dir, AudioQuality::Normal);
         assert_eq!(*again.kept.lock().unwrap(), HashSet::from(["spotify:track:c".to_owned()]));
         assert!(!dir.join(KEPT).with_extension("partial").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_song_counts_as_here_only_with_what_plays_it_offline() {
+        let dir = scratch("count");
+        let offline = Offline::new(&dir, AudioQuality::Normal);
+        let cache = Cache::new(None, None, Some(dir.join("audio")), Some(u64::MAX))
+            .unwrap()
+            .with_data_dir(offline.data_dir());
+        let uri = "spotify:track:4uLU6hMCjMI75M1A2tKUQC".to_owned();
+        let file = FileId::from(&[0x5a; 20][..]);
+        offline.remember(&uri, file);
+        cache.save_file(file, &mut &[0u8; 32][..]).unwrap();
+        let uris = [uri.clone()];
+        // The audio alone: no key to decrypt it, no metadata to load it.
+        assert_eq!(offline.cached_count(&cache, &uris), 0);
+        cache.save_audio_key(file, &[1; 16]);
+        assert_eq!(offline.cached_count(&cache, &uris), 0);
+        cache.save_metadata(&uri, b"track");
+        assert_eq!(offline.cached_count(&cache, &uris), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
