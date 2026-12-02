@@ -23,8 +23,15 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.Nexfy">
+        <!--
+            Compose follows these changes in place. Recreated for them, the
+            activity lost the open screen and tab (navigation is remembered,
+            not saved): turning the phone, switching dark mode or the font
+            size went back to Início, and the notification prompt came back.
+        -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|fontScale|keyboard|keyboardHidden|navigation"
             android:exported="true"
             android:launchMode="singleTop"
             android:label="@string/app_name"
