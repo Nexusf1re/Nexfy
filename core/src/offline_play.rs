@@ -24,6 +24,8 @@ struct Order {
     at: usize,
     shuffle: bool,
     repeat: RepeatMode,
+    /// Songs that would not load since one last did.
+    failed: usize,
 }
 
 impl OfflinePlay {
@@ -36,7 +38,7 @@ impl OfflinePlay {
         shuffle: bool,
         repeat: RepeatMode,
     ) -> Arc<Self> {
-        let mut order = Order { original: uris.clone(), uris, at: start, shuffle: false, repeat };
+        let mut order = Order { original: uris.clone(), uris, at: start, shuffle: false, repeat, failed: 0 };
         order.set_shuffle(shuffle);
         let events = player.get_player_event_channel();
         let this = Arc::new(Self { player, order: Mutex::new(order) });
@@ -126,6 +128,18 @@ impl Order {
         }
         self.shuffle = shuffle;
     }
+
+    /// The song `uri` would not load: whether to go on to the next. Only the
+    /// current song counts (the one after failing to preload is tried in its
+    /// turn), and once every song failed in a row the list stops: with
+    /// repeat on, it went round and round for ever, never sounding.
+    fn failed(&mut self, uri: &str) -> Option<bool> {
+        if self.uris.get(self.at).is_none_or(|current| current != uri) {
+            return None;
+        }
+        self.failed += 1;
+        Some(self.failed < self.uris.len())
+    }
 }
 
 /// The player's events, for the queue: the next song at the end of one (or
@@ -141,11 +155,17 @@ async fn drive(inner: Weak<Inner>, play: Weak<OfflinePlay>, mut events: PlayerEv
                     play.player.stop();
                 }
             }
-            PlayerEvent::Unavailable { .. } => {
-                if !play.skip(true, true) {
-                    play.player.stop();
+            // A preload that fails says so as Unavailable too, while the
+            // current song plays on: skipping then cut that song short.
+            PlayerEvent::Unavailable { track_id, .. } | PlayerEvent::AudioKeyUnavailable { track_id, .. } => {
+                let go_on = play.order.lock().unwrap().failed(&track_id.to_uri());
+                match go_on {
+                    None => {}
+                    Some(true) if play.skip(true, true) => {}
+                    Some(_) => play.player.stop(),
                 }
             }
+            PlayerEvent::Playing { .. } | PlayerEvent::Paused { .. } => play.order.lock().unwrap().failed = 0,
             PlayerEvent::TimeToPreloadNextTrack { .. } => {
                 if let Some(next) = play.upcoming() {
                     play.player.preload(next);
@@ -163,7 +183,24 @@ mod tests {
 
     fn order(n: usize, at: usize) -> Order {
         let uris: Vec<String> = (0..n).map(|i| format!("spotify:track:{i}")).collect();
-        Order { original: uris.clone(), uris, at, shuffle: false, repeat: RepeatMode::Off }
+        Order { original: uris.clone(), uris, at, shuffle: false, repeat: RepeatMode::Off, failed: 0 }
+    }
+
+    #[test]
+    fn a_list_that_never_loads_stops_after_one_round() {
+        let mut order = order(3, 0);
+        order.repeat = RepeatMode::All;
+        // The next song failing to preload is not the current one failing.
+        assert_eq!(order.failed("spotify:track:1"), None);
+        assert_eq!(order.failed("spotify:track:0"), Some(true));
+        order.at = 1;
+        assert_eq!(order.failed("spotify:track:1"), Some(true));
+        order.at = 2;
+        assert_eq!(order.failed("spotify:track:2"), Some(false));
+        // One that loads starts the count again.
+        order.failed = 0;
+        order.at = 0;
+        assert_eq!(order.failed("spotify:track:0"), Some(true));
     }
 
     #[test]

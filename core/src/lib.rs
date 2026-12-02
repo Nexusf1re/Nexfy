@@ -1369,7 +1369,10 @@ impl NexfyCore {
 
     pub async fn next(&self) -> Result<(), CoreError> {
         if let Some(play) = self.inner.offline_play() {
-            play.skip(true, true);
+            // Said as online is: a skip past the end went quietly nowhere.
+            if !play.skip(true, true) {
+                return Err(CoreError::Playback("Nada a seguir na fila".into()));
+            }
             return Ok(());
         }
         // Nothing after this song: Spirc would stop and go back to the
