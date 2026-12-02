@@ -74,21 +74,27 @@ suspend fun coverAccent(context: PlatformContext, url: String): Color? {
 @Composable
 fun rememberCoverPalette(url: String?): List<Color> {
     val context = LocalPlatformContext.current
-    var colors by remember(url) { mutableStateOf(url?.let { PaletteCache[it] } ?: Neutral) }
+    // What this cover gave; null while it is still being worked out.
+    var worked by remember(url) { mutableStateOf(url?.let { PaletteCache[it] }) }
+    // Plain holder: the palette last returned. A new cover keeps it until its
+    // own is worked out. Falling back to the neutral one in between turned
+    // the backdrop toward grey on every new song, then back into colour.
+    val last = remember { arrayOf(Neutral) }
     LaunchedEffect(url) {
-        if (url.isNullOrBlank() || PaletteCache.containsKey(url)) return@LaunchedEffect
-        try {
-            val pixels = coverPixels(context, url, 96) ?: return@LaunchedEffect
-            val picks = withContext(Dispatchers.Default) { quantize(pixels, 16).backdropPicks() }
-            if (picks.isNotEmpty()) {
-                colors = List(4) { i -> lerp(picks[i % picks.size], Color.Black, .35f + i * .08f) }
-                PaletteCache[url] = colors
-            }
+        if (url.isNullOrBlank() || worked != null) return@LaunchedEffect
+        worked = try {
+            coverPixels(context, url, 96)?.let { pixels ->
+                val picks = withContext(Dispatchers.Default) { quantize(pixels, 16).backdropPicks() }
+                if (picks.isEmpty()) null else List(4) { i -> lerp(picks[i % picks.size], Color.Black, .35f + i * .08f) }
+            }?.also { PaletteCache[url] = it } ?: Neutral
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            Neutral
         }
     }
+    val colors = worked ?: if (url.isNullOrBlank()) Neutral else last[0]
+    last[0] = colors
     return colors
 }
 
