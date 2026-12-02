@@ -825,7 +825,7 @@ impl WebApi {
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|v| v.parse::<u64>().ok())
-                        .map(Duration::from_secs)
+                        .map(server_duration)
                         .unwrap_or(RATE_LIMIT_WAIT);
                     if wait > RATE_LIMIT_WAIT {
                         // Asking again before then only spends more of the quota.
@@ -1252,7 +1252,14 @@ impl WebApi {
 }
 
 fn expiry(expires_in: u64) -> Instant {
-    Instant::now() + Duration::from_secs(expires_in)
+    Instant::now() + server_duration(expires_in)
+}
+
+/// Seconds a server gave (a token's life, a pause asked for), at most a
+/// day: a clock moved past what it can hold panics, and over the core's
+/// boundary a panic is a crash.
+fn server_duration(seconds: u64) -> Duration {
+    Duration::from_secs(seconds.min(86_400))
 }
 
 fn now_secs() -> u64 {
@@ -1448,6 +1455,12 @@ impl WebApi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huge_duration_from_the_server_does_not_panic() {
+        assert!(expiry(u64::MAX) > Instant::now());
+        assert_eq!(server_duration(u64::MAX), Duration::from_secs(86_400));
+    }
 
     #[test]
     fn playlist_items_accept_old_and_new_field_names() {
