@@ -185,11 +185,43 @@ pub async fn add(session: &Session, id: &str, uris: &[String], position: Option<
     let list = List::playlist(id)?;
     let head = list.read(session, false).await?;
     let mut add = Add { items: uris.iter().map(|uri| new_item(uri, None)).collect(), ..Default::default() };
-    match position {
-        Some(at) if (at as usize) < head.length => add.from_index = Some(at as i32),
-        _ => add.add_last = Some(true),
+    let from = match position {
+        Some(at) if (at as usize) < head.length => {
+            add.from_index = Some(at as i32);
+            at as usize
+        }
+        _ => {
+            add.add_last = Some(true);
+            head.length
+        }
+    };
+    match list.send(session, head.revision.clone(), vec![add_op(add)]).await {
+        Ok(()) => Ok(()),
+        // The answer can be lost after the service made the change (a
+        // timeout on a weak network). Adding again, here or through the
+        // Web API the caller falls back to, put the songs in twice.
+        Err(error) if landed(&list, session, &head, from, uris).await => {
+            log::info!("playlist {id}: the add went through despite {error:#}");
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
-    list.send(session, head.revision, vec![add_op(add)]).await
+}
+
+/// Whether `uris` now stand at `from` in a list that grew by them since
+/// `head` was read: an add whose answer was lost.
+async fn landed(list: &List, session: &Session, head: &Snapshot, from: usize, uris: &[String]) -> bool {
+    let Ok(now) = list.read(session, false).await else {
+        return false;
+    };
+    if now.revision == head.revision || now.length < head.length + uris.len() {
+        return false;
+    }
+    let Ok(page) = list.page(session, from, uris.len()).await else {
+        return false;
+    };
+    let items = page.contents.into_option().unwrap_or_default().items;
+    items.len() == uris.len() && items.iter().zip(uris).all(|(item, uri)| item.uri() == uri)
 }
 
 /// Removes every occurrence of these songs.
