@@ -320,6 +320,14 @@ pub async fn playable_offline(session: &Session, uri: &str) -> bool {
     let (Some(cache), Ok(parsed)) = (session.cache(), SpotifyUri::from_uri(uri)) else {
         return false;
     };
+    // Only what the cache holds: for the first song it lacks, the metadata
+    // request looked up Spotify's access points over the network, with no
+    // time limit. On the weak network that falls back to the songs on the
+    // phone, that wait held the fallback itself, and nothing played.
+    let kept = |uri: &SpotifyUri| cache.metadata(&uri.to_uri()).is_some();
+    if !kept(&parsed) {
+        return false;
+    }
     let Ok(track) = librespot_metadata::Track::get(session, &parsed).await else {
         return false;
     };
@@ -332,7 +340,7 @@ pub async fn playable_offline(session: &Session, uri: &str) -> bool {
         return true;
     }
     // A song relinked to another release plays that one's file.
-    for alternative in &track.alternatives.0 {
+    for alternative in track.alternatives.0.iter().filter(|alternative| kept(alternative)) {
         if let Ok(other) = librespot_metadata::Track::get(session, alternative).await {
             if here(&other.files) {
                 return true;
