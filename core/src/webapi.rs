@@ -616,6 +616,9 @@ pub struct WebApi {
     http: reqwest::Client,
     /// Paths being fetched again in the background.
     revalidating: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// How many times [forget](Self::forget) marked a read changed; held
+    /// while a fetched copy is written, so a mark cannot fall in between.
+    changes: std::sync::Mutex<u64>,
     shared: Mutex<GrantState>,
     personal: Mutex<GrantState>,
     /// The phone has no network: requests fail at once and the cached
@@ -641,6 +644,7 @@ impl WebApi {
         Self {
             http: http_client(Duration::from_secs(20)),
             revalidating: Default::default(),
+            changes: Default::default(),
             shared: Mutex::new(shared),
             personal: Mutex::new(personal),
             offline: Default::default(),
@@ -862,6 +866,7 @@ impl WebApi {
         ttl: Duration,
         refresh: bool,
     ) -> Result<T> {
+        let since = self.changes();
         let file = self.cache_file(path);
         let cached: Option<(u64, serde_json::Value)> = std::fs::read(&file)
             .ok()
@@ -869,7 +874,7 @@ impl WebApi {
         if let Some((saved, value)) = &cached {
             if !refresh && *saved != CHANGED {
                 if now_secs().saturating_sub(*saved) >= ttl.as_secs() {
-                    self.revalidate(path.to_owned(), route, file.clone());
+                    self.revalidate(path.to_owned(), route, file.clone(), since);
                 }
                 return Ok(serde_json::from_value(value.clone())?);
             }
@@ -877,7 +882,7 @@ impl WebApi {
         match self.get_json(path, route).await {
             Ok(value) => {
                 if let Ok(bytes) = serde_json::to_vec(&(now_secs(), &value)) {
-                    let _ = crate::write_whole(&file, bytes);
+                    self.keep(&file, bytes, since);
                 }
                 Ok(serde_json::from_value(value)?)
             }
@@ -893,7 +898,7 @@ impl WebApi {
 
     /// Fetch `path` again in the background and refresh its cached copy;
     /// one fetch per path at a time.
-    fn revalidate(self: &Arc<Self>, path: String, route: Route, file: PathBuf) {
+    fn revalidate(self: &Arc<Self>, path: String, route: Route, file: PathBuf, since: u64) {
         if !self.revalidating.lock().unwrap().insert(path.clone()) {
             return;
         }
@@ -902,7 +907,7 @@ impl WebApi {
             match this.get_json(&path, route).await {
                 Ok(value) => {
                     if let Ok(bytes) = serde_json::to_vec(&(now_secs(), &value)) {
-                        let _ = crate::write_whole(&file, bytes);
+                        this.keep(&file, bytes, since);
                     }
                 }
                 Err(error) => log::info!("could not revalidate {path}: {error:#}"),
@@ -1020,6 +1025,32 @@ impl WebApi {
     pub fn save_local<T: Serialize>(&self, key: &str, value: &T) {
         if let Ok(bytes) = serde_json::to_vec(&(now_secs(), value)) {
             let _ = crate::write_whole(self.cache_file(key), bytes);
+        }
+    }
+
+    /// [save_local](Self::save_local) for a read that began when
+    /// [changes](Self::changes) was `since`: not kept if a change was made
+    /// meanwhile, since the read may predate it.
+    pub fn save_local_since<T: Serialize>(&self, key: &str, value: &T, since: u64) {
+        if let Ok(bytes) = serde_json::to_vec(&(now_secs(), value)) {
+            self.keep(&self.cache_file(key), bytes, since);
+        }
+    }
+
+    /// Where the changes made here stand: taken before a read, so its copy
+    /// is kept only if no change came while it ran.
+    pub fn changes(&self) -> u64 {
+        *self.changes.lock().unwrap()
+    }
+
+    /// A copy read when [changes](Self::changes) was `since`, written unless
+    /// a change came since: a read that set out before a song was added
+    /// could bring the list without it, and kept over the mark it would
+    /// stand as fresh for the whole of its ttl.
+    fn keep(&self, file: &Path, bytes: Vec<u8>, since: u64) {
+        let changes = self.changes.lock().unwrap();
+        if *changes == since {
+            let _ = crate::write_whole(file, bytes);
         }
     }
 
@@ -1343,6 +1374,8 @@ impl WebApi {
     /// on its last page, which [all_pages](Self::all_pages) otherwise kept
     /// serving from before the change.
     pub(crate) fn forget(&self, path: &str) {
+        let mut changes = self.changes.lock().unwrap();
+        *changes += 1;
         let mut path = path.to_owned();
         // Bounded, in case Spotify ever sends `next` links that loop.
         for _ in 0..=MAX_ITEMS {
@@ -1598,6 +1631,21 @@ mod tests {
             assert_eq!(cache.stamp(page), CHANGED, "{page}");
         }
         assert_ne!(cache.stamp(other), CHANGED);
+    }
+
+    #[test]
+    fn a_read_begun_before_a_change_is_not_kept() {
+        let cache = Scratch::new("forget-race");
+        let web = &cache.1;
+        let since = web.changes();
+        web.forget("session:rootlist");
+        web.save_local_since("session:rootlist", &vec!["before"], since);
+        assert_eq!(web.load_local::<Vec<String>>("session:rootlist", Duration::from_secs(600)), None);
+        web.save_local_since("session:rootlist", &vec!["after"], web.changes());
+        assert_eq!(
+            web.load_local::<Vec<String>>("session:rootlist", Duration::from_secs(600)),
+            Some(vec!["after".to_owned()])
+        );
     }
 }
 

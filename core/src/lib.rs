@@ -429,6 +429,9 @@ impl NexfyCore {
                 return Ok(fresh);
             }
         }
+        // Owners' names and covers make this read slow: a playlist created
+        // meanwhile must not be left out of the copy kept for ten minutes.
+        let since = web.changes();
         let read = async {
             let session = self.inner.live_session().await?;
             session_reads::rootlist(&session).await.map_err(web_error)
@@ -456,7 +459,7 @@ impl NexfyCore {
                     }
                 }
                 let playlists = self.fill_covers(playlists).await;
-                web.save_local(KEY, &playlists);
+                web.save_local_since(KEY, &playlists, since);
                 Ok(playlists)
             }
             other => {
@@ -543,9 +546,10 @@ impl NexfyCore {
                 return Ok(fresh);
             }
         }
+        let since = web.changes();
         match self.session_playlist(&id).await {
             Ok(detail) => {
-                web.save_local(&key, &detail);
+                web.save_local_since(&key, &detail, since);
                 Ok(detail)
             }
             Err(error) => {
