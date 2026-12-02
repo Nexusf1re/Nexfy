@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,17 @@ class DownloadService : Service() {
                 setShowBadge(false)
             },
         )
-        startForeground(ID, notification(progress.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        // Refused once the day's six hours of data sync are spent (Android 15).
+        // Thrown from here it took the whole app down, the song playing too;
+        // the downloads go on without the service, for as long as the phone
+        // lets the app.
+        try {
+            startForeground(ID, notification(progress.value), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } catch (e: Exception) {
+            Log.d("Nexfy", "downloads without a foreground service: ${e.message}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         following?.cancel()
         following = scope.launch {
             progress.collect { now ->
