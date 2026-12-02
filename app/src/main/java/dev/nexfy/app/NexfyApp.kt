@@ -234,15 +234,18 @@ class NexfyApp : Application(), SingletonImageLoader.Factory, NexfyServices {
         // plays, paced around it: never during its first seconds, when its own
         // stream is still coming in.
         scope.launch {
-            combine(library.kept, downloadable) { kept, ok -> if (ok) kept else emptySet() }.collectLatest { kept ->
+            combine(library.kept, downloadable) { kept, ok -> kept to ok }.collectLatest { (kept, ok) ->
                 if (!awaitConnected()) return@collectLatest
                 // Every kept song first, so the audio cache never makes room by
-                // dropping one (and ones no longer kept can go again).
+                // dropping one (and ones no longer kept can go again). Whether
+                // songs may download now changes nothing here: on mobile data
+                // the kept ones were all unpinned, and the songs streamed then
+                // pruned them.
                 val songs = kept.associateWith { key ->
                     runCatching { keptTracks(key) }.onFailure { Log.d("Nexfy", "keep $key: ${it.message}") }.getOrNull()
                 }
                 if (songs.values.none { it == null }) core.setKeptSongs(songs.values.flatMap { it.orEmpty() }.distinct())
-                if (kept.isEmpty()) return@collectLatest
+                if (!ok || kept.isEmpty()) return@collectLatest
                 // A pass leaves what failed (a dropped connection, Spotify
                 // refusing a burst) for the next one, a while later.
                 while (true) {
